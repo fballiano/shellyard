@@ -193,7 +193,7 @@ jobs:
 
       - name: Keep the dry-run zip
         if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Shellyard-${{ steps.package.outputs.version }}
           path: Shellyard-${{ steps.package.outputs.version }}.zip
