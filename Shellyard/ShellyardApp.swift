@@ -327,6 +327,8 @@ struct ShellyardApp: App {
                 }
                 .disabled(sessions.tabs.isEmpty)
 
+                Button("Rename Tab") { sessions.renamingTabID = sessions.selectedTabID }
+                    .disabled(sessions.selectedTab == nil)
                 Button("Next Tab") { sessions.selectRelativeTab(1) }
                     .keyboardShortcut("]", modifiers: [.command, .shift])
                     .disabled(sessions.tabs.count < 2)

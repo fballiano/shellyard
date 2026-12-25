@@ -181,11 +181,17 @@ private struct TabButton: View {
                 .foregroundStyle(tagTint)
             // The chosen tab has a strong name. The other names are dim, so
             // the chosen tab is clear at a glance.
-            TabTitle(tab: tab)
-                .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
-                .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-                .lineLimit(1)
-                .truncationMode(.tail)
+            Group {
+                if sessions.renamingTabID == tab.id {
+                    TabNameField(tab: tab)
+                } else {
+                    TabTitle(tab: tab)
+                }
+            }
+            .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+            .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+            .lineLimit(1)
+            .truncationMode(.tail)
             // The name takes the room that is left, so the slot after it sits
             // in the corner of the tab and not beside the name.
             Spacer(minLength: 2)
@@ -215,6 +221,12 @@ private struct TabButton: View {
         .overlay { attentionGlow }
         .contentShape(Rectangle())
         .onTapGesture { sessions.selectedTabID = tab.id }
+        // Simultaneous, so a single click does not wait to see if a second
+        // one follows. One click does not rename: a click on the chosen tab
+        // is common, and it must do nothing.
+        .simultaneousGesture(TapGesture(count: 2).onEnded {
+            sessions.renamingTabID = tab.id
+        })
         .onHover { isHovering = $0 }
         .help(tab.isLocal ? (tab.focusedPane?.workingDirectory ?? tab.name) : tab.name)
         .contextMenu { menu }
@@ -222,7 +234,7 @@ private struct TabButton: View {
         .onDrag {
             dragProvider()
         } preview: {
-            Label(tab.name, systemImage: tab.iconName)
+            Label(tab.title, systemImage: tab.iconName)
                 .font(.system(size: 12))
                 .padding(6)
         }
@@ -335,6 +347,7 @@ private struct TabButton: View {
             .disabled(sessions.connection(of: tab) == nil)
         Button("Duplicate") { sessions.duplicate(tab) }
             .disabled(!sessions.canDuplicate(tab))
+        Button("Rename") { sessions.renamingTabID = tab.id }
         if sessions.isQuick(tab) {
             Button("Save as Bookmark") { sessions.saveAsBookmark(tab) }
         }
@@ -369,15 +382,74 @@ private struct TabButton: View {
     }
 }
 
+/// The name on a tab, as a text field.
+///
+/// Return, or a click somewhere else, keeps the new name. Escape keeps the
+/// old one. An empty name brings the automatic name back.
+private struct TabNameField: View {
+    let tab: TerminalTab
+    @EnvironmentObject private var sessions: SessionsController
+    /// The name as the edit began. The folder of a local tab can change
+    /// during the edit.
+    @State private var original: String
+    @State private var text: String
+    @State private var isDone = false
+    @FocusState private var isFocused: Bool
+
+    init(tab: TerminalTab) {
+        self.tab = tab
+        _original = State(initialValue: tab.title)
+        _text = State(initialValue: tab.title)
+    }
+
+    var body: some View {
+        TextField("Tab name", text: $text)
+            .textFieldStyle(.plain)
+            .focused($isFocused)
+            .accessibilityIdentifier("tab-name-field")
+            .onSubmit { finish(save: true, returnsToPane: true) }
+            .onExitCommand { finish(save: false, returnsToPane: true) }
+            .onChange(of: isFocused) { _, focused in
+                if !focused { finish(save: true) }
+            }
+            // Rename on another tab takes this field away with no change of
+            // focus first.
+            .onDisappear { finish(save: true) }
+            .task {
+                // The pane holds the keyboard, and a focus request made
+                // while it does is lost. See `OpenConnectionPanel`.
+                NSApp.keyWindow?.makeFirstResponder(nil)
+                for _ in 0..<20 where !isFocused && !isDone {
+                    isFocused = true
+                    try? await Task.sleep(for: .milliseconds(25))
+                }
+            }
+    }
+
+    /// Ends the edit once. The loss of focus that follows does nothing.
+    private func finish(save: Bool, returnsToPane: Bool = false) {
+        guard !isDone else { return }
+        isDone = true
+        // An unchanged name stays automatic, so a local tab still follows
+        // its folder.
+        if save, text != original { sessions.rename(tab, to: text) }
+        if sessions.renamingTabID == tab.id { sessions.renamingTabID = nil }
+        if returnsToPane { sessions.selectedTab?.focusedPane?.focus() }
+    }
+}
+
 /// The name on a tab.
 ///
-/// A local tab follows the folder of its focused shell. The view watches
-/// that pane, because the tab itself does not publish a change of folder.
+/// The name you gave the tab wins. Without one, a local tab follows the
+/// folder of its focused shell. The view watches that pane, because the tab
+/// itself does not publish a change of folder.
 private struct TabTitle: View {
     @ObservedObject var tab: TerminalTab
 
     var body: some View {
-        if tab.isLocal, let pane = tab.focusedPane {
+        if let customName = tab.customName {
+            Text(customName)
+        } else if tab.isLocal, let pane = tab.focusedPane {
             LocalFolderName(state: pane.state, fallback: tab.name)
         } else {
             Text(tab.name)

@@ -188,11 +188,93 @@ final class LocalTabTests: XCTestCase {
                       "The failed command did not mark the hidden tab.")
     }
 
+    /// A double-click on a tab edits its name. Return keeps the name and
+    /// gives the keyboard back to the shell. The window must not zoom, which
+    /// is what a double-click on a title bar does.
+    func testDoubleClickRenamesTab() throws {
+        // A window smaller than the screen, so a zoom changes its frame. The
+        // quotes make the value a string: `UserDefaults` reads an argument
+        // as a property list.
+        let (app, main) = unlockedWindow(
+            arguments: ["-ShellyardMainWindowFrame", "\"{{150, 150}, {1000, 600}}\""]
+        )
+        XCTAssertEqual(main.frame.width, 1000, "The window must start small.")
+        app.typeKey("t", modifierFlags: [.command, .shift])
+        let tab = localTabs(in: main).firstMatch
+        XCTAssertTrue(tab.waitForExistence(timeout: 5))
+        sleep(3)
+
+        let frame = main.frame
+        let middle = tab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let field = nameField(in: main)
+        middle.click()
+        XCTAssertFalse(field.waitForExistence(timeout: 1), "One click must not rename.")
+
+        middle.doubleClick()
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "A double-click must edit the name.")
+        sleep(1)
+        app.typeText("deploy\r")
+        XCTAssertTrue(waitUntil { !field.exists }, "Return must end the edit.")
+        XCTAssertTrue(main.staticTexts["deploy"].waitForExistence(timeout: 5),
+                      "The tab must show the new name.")
+        XCTAssertEqual(main.frame, frame, "The double-click must not zoom the window.")
+
+        let shot = XCTAttachment(screenshot: main.screenshot())
+        shot.name = "renamed-tab"
+        shot.lifetime = .keepAlways
+        add(shot)
+
+        // The shell has the keyboard again: it takes the command and ends.
+        app.typeText("exit\r")
+        XCTAssertTrue(waitUntil(timeout: 10) { !self.localTabs(in: main).firstMatch.exists },
+                      "Return must give the keyboard back to the shell.")
+    }
+
+    /// Escape keeps the old name. A click in the pane keeps the new one. An
+    /// empty name brings the automatic name back.
+    func testRenameCanBeCancelledAndUndone() throws {
+        let (app, main) = unlockedWindow()
+        app.typeKey("t", modifierFlags: [.command, .shift])
+        XCTAssertTrue(localTabs(in: main).firstMatch.waitForExistence(timeout: 5))
+        sleep(3)
+        let field = nameField(in: main)
+
+        func edit(_ keys: String) {
+            app.menuBars.menuBarItems["Session"].click()
+            app.menuBars.menuItems["Rename Tab"].click()
+            XCTAssertTrue(field.waitForExistence(timeout: 5), "Rename Tab must edit the name.")
+            sleep(1)
+            app.typeText(keys)
+        }
+
+        edit("wrong")
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(waitUntil { !field.exists }, "Escape must end the edit.")
+        XCTAssertFalse(main.staticTexts["wrong"].exists, "Escape must keep the old name.")
+
+        edit("deploy")
+        main.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        XCTAssertTrue(main.staticTexts["deploy"].waitForExistence(timeout: 5),
+                      "A click in the pane must keep the new name.")
+
+        edit("\u{8}\r")
+        XCTAssertTrue(waitUntil { !field.exists && !main.staticTexts["deploy"].exists },
+                      "An empty name must bring the automatic name back.")
+    }
+
     // MARK: - Helpers
 
-    private func unlockedWindow() -> (XCUIApplication, XCUIElement) {
+    private func nameField(in main: XCUIElement) -> XCUIElement {
+        main.textFields.matching(NSPredicate(
+            format: "identifier IN %@", ["tab-name-field", "tab-Local"]
+        )).firstMatch
+    }
+
+    private func unlockedWindow(
+        arguments: [String] = []
+    ) -> (XCUIApplication, XCUIElement) {
         let app = XCUIApplication()
-        app.launchArguments = ["-ShellyardLastDocumentPath", documentURL.path]
+        app.launchArguments = ["-ShellyardLastDocumentPath", documentURL.path] + arguments
         app.launch()
 
         let window = app.windows.firstMatch

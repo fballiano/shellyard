@@ -39,6 +39,9 @@ final class TerminalTab: Identifiable, ObservableObject {
     let connectionID: UUID?
     /// The name of the bookmark, or "Local" for a local tab.
     let name: String
+    /// The name you gave the tab, or `nil` while it has its automatic name.
+    /// It goes with the tab: the document does not keep it.
+    @Published var customName: String?
     let colorTag: ColorTag
 
     @Published var phase: Phase = .connecting
@@ -91,9 +94,11 @@ final class TerminalTab: Identifiable, ObservableObject {
         panes.first { $0.id == focusedPaneID }
     }
 
-    /// The name to show for the tab. A local tab shows the folder of its
-    /// focused shell, so two local tabs can be told apart.
+    /// The name to show for the tab. The name you gave it wins. A local tab
+    /// shows the folder of its focused shell, so two local tabs can be told
+    /// apart.
     var title: String {
+        if let customName { return customName }
         guard isLocal else { return name }
         return Self.folderName(focusedPane?.workingDirectory) ?? name
     }
@@ -920,6 +925,18 @@ final class SessionsController: ObservableObject {
         tabs.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
     }
 
+    /// The tab whose name is a text field now. See `TabNameField`.
+    @Published var renamingTabID: UUID?
+
+    /// Gives a tab a name of your own. An empty name brings the automatic
+    /// name back.
+    func rename(_ tab: TerminalTab, to name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        tab.customName = trimmed.isEmpty ? nil : trimmed
+        // The Go to Tab menu and the tab list watch this controller only.
+        objectWillChange.send()
+    }
+
     func closeOtherTabs(than tabID: UUID) {
         for other in tabs where other.id != tabID { closeTab(other.id) }
     }
@@ -951,6 +968,7 @@ final class SessionsController: ObservableObject {
         guard let index = tabs.firstIndex(where: { $0.id == tabID }) else { return }
         let tab = tabs.remove(at: index)
         tab.browser?.close()
+        if renamingTabID == tabID { renamingTabID = nil }
 
         // Close the connection when no other tab is using it. Its edits end
         // too: with the master gone, a save could never be copied back.
